@@ -1,0 +1,148 @@
+-- STONKS-9800 移植用模组：指针保护
+--
+-- 背景（实测结论）：
+--   * 游戏自己会用左摇杆移动屏幕上的指针，不需要模组帮忙；
+--   * 但这套指针逻辑会把光标推到屏幕外面去（输入事件被大量丢弃时更明显），一旦跑出画面就找不回来了。
+-- 所以这个模组只是每帧检查系统指针坐标，一旦越出屏幕就拉回边界内。
+--
+-- 如果想要模组自己用左摇杆移动指针（而不是游戏那套），把 MOVE_WITH_STICK 改成 true，
+-- 但此时游戏自己也在动指针，速度会叠加，通常没必要。
+--
+-- 语法注意：游戏用的是 Catspeak v4 的「兼容模式」解析器
+
+MOVE_WITH_STICK = false;
+STICK_AXIS_X = 0;
+STICK_AXIS_Y = 1;
+STICK_DEADZONE = 0.25;
+STICK_SPEED = 8.0;
+STICK_MAX_STEP = 16;
+STICK_INVERT_Y = 1;
+DEBUG_LOG = false;
+
+dbg_cooldown = 0;
+dbg_last = "";
+cursor_synced = false;
+cursor_x = 0;
+cursor_y = 0;
+
+-- 取第一个已连接的手柄编号，没有就返回 -1。
+find_pad = fun () {
+  var n = gamepad_get_device_count();
+  var found = -1;
+  var i = 0;
+  while (i < n) {
+    if (found < 0) {
+      if (gamepad_is_connected(i)) {
+        found = i;
+      }
+    }
+    i = i + 1;
+  }
+  return found;
+};
+
+mod = {
+  name: "指针保护",
+  description: "防止光标被推到屏幕外面；可选让模组自己用左摇杆移动指针。",
+
+  input_capture: fun () {
+    var w = display_get_width() - 1;
+    var h = display_get_height() - 1;
+    var mx = display_mouse_get_x();
+    var my = display_mouse_get_y();
+
+    var out = false;
+    if (mx < 0) {
+      out = true;
+    }
+    if (my < 0) {
+      out = true;
+    }
+    if (mx > w) {
+      out = true;
+    }
+    if (my > h) {
+      out = true;
+    }
+    if (out) {
+      if (mx < 0) {
+        mx = 0;
+      }
+      if (my < 0) {
+        my = 0;
+      }
+      if (mx > w) {
+        mx = w;
+      }
+      if (my > h) {
+        my = h;
+      }
+      display_mouse_set(mx, my);
+      cursor_synced = false;
+    }
+
+    if (MOVE_WITH_STICK) {
+      var pad = find_pad();
+      if (pad >= 0) {
+        var ax = gamepad_axis_value(pad, STICK_AXIS_X);
+        var ay = gamepad_axis_value(pad, STICK_AXIS_Y);
+
+        var bad = false;
+        if (abs(ax) > 1.05) {
+          bad = true;
+        }
+        if (abs(ay) > 1.05) {
+          bad = true;
+        }
+        if (bad) {
+          ax = 0;
+          ay = 0;
+        }
+        if (abs(ax) < STICK_DEADZONE) {
+          ax = 0;
+        }
+        if (abs(ay) < STICK_DEADZONE) {
+          ay = 0;
+        }
+
+        var moving = false;
+        if (ax != 0) {
+          moving = true;
+        }
+        if (ay != 0) {
+          moving = true;
+        }
+
+        if (moving) {
+          if (cursor_synced == false) {
+            cursor_x = display_mouse_get_x();
+            cursor_y = display_mouse_get_y();
+            cursor_synced = true;
+          }
+          var dx = clamp(ax * STICK_SPEED, -STICK_MAX_STEP, STICK_MAX_STEP);
+          var dy = clamp(ay * STICK_SPEED * STICK_INVERT_Y, -STICK_MAX_STEP, STICK_MAX_STEP);
+          cursor_x = clamp(cursor_x + dx, 0, w);
+          cursor_y = clamp(cursor_y + dy, 0, h);
+          display_mouse_set(cursor_x, cursor_y);
+        } else {
+          cursor_synced = false;
+        }
+      }
+    }
+
+    if (DEBUG_LOG) {
+      if (dbg_cooldown > 0) {
+        dbg_cooldown = dbg_cooldown - 1;
+      } else {
+        var dump = "ptr=" + string(display_mouse_get_x()) + "," + string(display_mouse_get_y());
+        if (dump != dbg_last) {
+          dbg_last = dump;
+          show_debug_message("[pointerguard] " + dump);
+        }
+        dbg_cooldown = 30;
+      }
+    }
+  }
+};
+
+return mod
