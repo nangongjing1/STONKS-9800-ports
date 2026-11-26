@@ -1,0 +1,41 @@
+{
+  "version": 4,
+  "name": "stonks9800.zip",
+  "items": [
+    "STONKS-9800.sh",
+    "stonks9800"
+  ],
+  "items_opt": [],
+  "attr": {
+    "title": "STONKS-9800: Stock Market Simulator",
+    "porter": [
+      "南宫镜"
+    ],
+    "desc": "一款 80 年代日本股市商人的模拟游戏。轻松地感受复古氛围，在这款文字向股票交易游戏里看着自己的利润不断增长。",
+    "desc_md": null,
+    "inst": "在 Steam 购买 STONKS-9800，然后打开 Steam 客户端控制台（steam://open/console）执行：download_depot 1539140 1539142。下载完成后，把 Steam/steamapps/content/app_1539140/depot_1539142 里的内容复制到 ports/stonks9800/gamedata/。Windows 版无法使用：它是 YoYo Compiler（YYC）构建，没有可供 GMLoader 执行的字节码，所以本移植用 Box64 运行官方 Linux 构建。",
+    "inst_md": "在 [Steam](https://store.steampowered.com/app/1539140/) 购买 STONKS-9800，然后打开 Steam 客户端控制台（`steam://open/console`）执行：\n\n```\ndownload_depot 1539140 1539142\n```\n\n下载完成后，把 `Steam/steamapps/content/app_1539140/depot_1539142` 里的内容复制到 `ports/stonks9800/gamedata/`。\n\nWindows 版无法使用：它是 YoYo Compiler（YYC）构建，没有可供 GMLoader 执行的字节码，所以本移植用 Box64 运行官方 Linux 构建。",
+    "genres": [
+      "simulation"
+    ],
+    "image": null,
+    "rtr": false,
+    "exp": false,
+    "runtime": [
+      "weston_pkg_0.2.squashfs"
+    ],
+    "store": [
+      {
+        "name": "Steam",
+        "gameurl": "https://store.steampowered.com/app/1539140/STONKS9800_Stock_Market_Simulator/",
+        "developerurl": ""
+      }
+    ],
+    "availability": "paid",
+    "reqs": [],
+    "arch": [
+      "aarch64"
+    ],
+    "min_glibc": ""
+  }
+}

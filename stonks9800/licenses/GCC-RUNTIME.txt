@@ -1,0 +1,10 @@
+box64-x86_64-linux-gnu/ 目录下的 x86_64 版 libstdc++.so.6 和 libgcc_s.so.1 来自
+GNU 编译器集合，按 GNU General Public License 第 3 版以及 GCC Runtime Library
+Exception 3.1 分发。
+
+完整许可证文本：
+  https://www.gnu.org/licenses/gpl-3.0.txt
+  https://www.gnu.org/licenses/gcc-exception-3.1.txt
+
+仅因为游戏的 Linux 构建链接了这两个库，而 Box64 没有对应的宿主机实现，
+才把它们随端口一起附带。

@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<gameList>
+	<game>
+		<path>./STONKS-9800.sh</path>
+		<name>东京股神-9800</name>
+		<desc>一款80年代日本股市商人的模拟游戏。轻松地感受复古氛围，在这款文字向股票交易游戏里看着自己的利润不断增长。</desc>
+		<releasedate>20230717T000000</releasedate>
+		<developer>TERNOX</developer>
+		<publisher>TERNOX</publisher>
+		<genre>Simulation</genre>
+		<image>./stonks9800/cover.png</image>
+	</game>
+</gameList>
