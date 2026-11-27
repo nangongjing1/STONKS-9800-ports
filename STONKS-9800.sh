@@ -22,7 +22,102 @@ CONFDIR="$GAMEDIR/conf"
 BINARY="STONKS_9800"
 
 cd "$GAMEDIR" || exit 1
-> "$GAMEDIR/log.txt" && exec > >(tee "$GAMEDIR/log.txt") 2>&1
+
+# 日志过滤；
+# 过滤器验证通过后再把输出切到「awk 过滤 → 直接追加 log.txt」。
+# 默认只写精简日志：logfilter.awk 会过滤掉
+#   * 游戏 Logger 的双份打印（每条消息「带时间戳 + 原样」各一遍）；
+#   * 每回合 dump 的状态变量（delaydays=... / human_list_... 等，单条能到 400 KB）；
+#   * [diag] / alarm / event 之类过程日志；手柄重读、GLX 列表等重复噪音。
+# 需要排查问题时在端口目录放一个空文件再启动（可叠加）：
+#   debug_log      完整日志，完全不过滤（约 2 MB/次）
+#   debug_input    额外保留手柄/evdev 噪音（Re-read Axis、GAMEPAD: Enumerating …）
+#   debug_diag     额外保留游戏内部诊断（[diag]、alarm/event 回合日志）
+#   debug_pointer  指针保护模组每隔几十帧写一行 [pointerguard] 坐标
+# 任何一步不可用（没有 awk、规则文件损坏、awk 不支持某个函数）都会退回完整日志，
+> "$GAMEDIR/log.txt" 2>/dev/null
+LOG_FILE="$GAMEDIR/log.txt"
+if ! ( : >> "$LOG_FILE" ) 2>/dev/null; then
+  $ESUDO chmod 666 "$LOG_FILE" 2>/dev/null
+  $ESUDO touch "$LOG_FILE" 2>/dev/null
+fi
+LOGGING=0
+if ( : >> "$LOG_FILE" ) 2>/dev/null; then
+  LOGGING=1
+  exec >> "$LOG_FILE" 2>&1
+fi
+echo "[port] 启动 $(date '+%Y-%m-%d %H:%M:%S')  CFW=${CFW_NAME:-?}  $(uname -m 2>/dev/null)"
+trap 'echo "[port] 脚本已退出"' EXIT
+
+log_ok=0
+log_why=""
+logflags=""
+keep_input=0
+keep_diag=0
+if [ -f "$GAMEDIR/debug_pointer" ]; then
+  logflags="debug_pointer"
+fi
+
+if [ -f "$GAMEDIR/debug_log" ]; then
+  log_why="debug_log"
+elif [ ! -f "$GAMEDIR/logfilter.awk" ]; then
+  log_why="缺少 logfilter.awk"
+else
+  # 这两个开关只在精简模式下有意义
+  if [ -f "$GAMEDIR/debug_input" ]; then
+    keep_input=1
+    logflags="${logflags:+$logflags }debug_input"
+  fi
+  if [ -f "$GAMEDIR/debug_diag" ]; then
+    keep_diag=1
+    logflags="${logflags:+$logflags }debug_diag"
+  fi
+  # 选 awk：优先 awk，没有就用 busybox awk
+  LOG_AWK=""
+  if command -v awk >/dev/null 2>&1; then
+    LOG_AWK="awk"
+  elif command -v busybox >/dev/null 2>&1; then
+    LOG_AWK="busybox awk"
+  fi
+  LOG_AWK_FILE=/tmp/stonks-logfilter.awk
+  if [ -z "$LOG_AWK" ]; then
+    log_why="没有 awk"
+  else
+    # 去掉可能的 CRLF（文件是从 Windows 复制过来的话会带上），再拿几行样例试跑一遍
+    tr -d '\r' < "$GAMEDIR/logfilter.awk" > "$LOG_AWK_FILE" 2>/dev/null
+    probe_in='Warning! probe
+Warning! probe
+[diag] probe
+keep me'
+    if [ ! -s "$LOG_AWK_FILE" ]; then
+      log_why="logfilter.awk 读取失败"
+    elif printf '%s\n' "$probe_in" | $LOG_AWK -v keep_input=0 -v keep_diag=0 -f "$LOG_AWK_FILE" 2>/dev/null | grep -qx 'keep me'; then
+      log_ok=1
+    else
+      sed 's/^[[:space:]]*fflush();[[:space:]]*$/;/' "$LOG_AWK_FILE" > "$LOG_AWK_FILE.nf" 2>/dev/null
+      if printf '%s\n' "$probe_in" | $LOG_AWK -v keep_input=0 -v keep_diag=0 -f "$LOG_AWK_FILE.nf" 2>/dev/null | grep -qx 'keep me'; then
+        LOG_AWK_FILE="$LOG_AWK_FILE.nf"
+        log_ok=1
+      else
+        log_why="$LOG_AWK 无法运行 logfilter.awk"
+        # 把 awk 的报错也留在日志里，方便远程排查
+        printf '%s\n' "$probe_in" | $LOG_AWK -v keep_input=0 -v keep_diag=0 -f "$LOG_AWK_FILE" 2>&1 | head -n 3
+        printf '%s\n' "$probe_in" | $LOG_AWK -v keep_input=0 -v keep_diag=0 -f "$LOG_AWK_FILE.nf" 2>&1 | head -n 3
+      fi
+    fi
+  fi
+fi
+
+if [ "$log_ok" = 1 ] && [ "$LOGGING" = 1 ]; then
+  # 只有这里一个写日志的进程：awk 直接把结果追加到 log.txt。
+  exec > >($LOG_AWK -v keep_input=$keep_input -v keep_diag=$keep_diag \
+    -f "$LOG_AWK_FILE" >> "$LOG_FILE") 2>&1
+  echo "[port] 日志模式：精简${logflags:+  开关：$logflags}"
+elif [ "$LOGGING" = 0 ]; then
+  echo "[port] 日志模式：不写文件（log.txt 不可写，只输出到控制台）"
+else
+  echo "[port] 日志模式：完整（${log_why:-未启用}）${logflags:+  开关：$logflags}"
+fi
 
 # 本移植只提供兼容层，游戏文件由玩家自己提供。
 if [ ! -f "$DATADIR/$BINARY" ] || [ ! -f "$DATADIR/assets/game.unx" ]; then
@@ -46,7 +141,7 @@ if [ -f "$STEAM_LIB" ]; then
     printf '\061\300\303' | dd of="$STEAM_LIB" bs=1 seek=$STEAM_PATCH_OFFSET conv=notrunc 2>/dev/null
     steam_bytes=$(dd if="$STEAM_LIB" bs=1 skip=$STEAM_PATCH_OFFSET count=3 2>/dev/null | od -An -tx1 | tr -d ' \n')
     if [ "$steam_bytes" = "31c0c3" ]; then
-      echo "已修补 libsteam_api.so：SteamAPI_RestartAppIfNecessary -> false"
+      echo "[port] 已修补 libsteam_api.so：SteamAPI_RestartAppIfNecessary -> false"
     else
       pm_message "Failed to patch libsteam_api.so. Are the game files read-only?"
     fi
@@ -70,13 +165,55 @@ cursor_bytes=$(head -c $((CURSOR_PATCH_OFFSET + 10)) "$DATADIR/$BINARY" | tail -
 if [ -f "$GAMEDIR/hide_cursor" ]; then
   if [ "$cursor_bytes" = "$CURSOR_PATCH_ORIG" ]; then
     printf '\061\300\303\220\220\220\220\220\220\220' | dd of="$DATADIR/$BINARY" bs=1 seek=$CURSOR_PATCH_OFFSET conv=notrunc 2>/dev/null
-    echo "检测到 hide_cursor，已修补 $BINARY：draw_cursor() 不再绘制鼠标指针"
+    echo "[port] 检测到 hide_cursor，已修补 $BINARY：draw_cursor() 不再绘制鼠标指针"
   fi
 elif [ "$cursor_bytes" = "$CURSOR_PATCH_NEW" ]; then
   printf '\125\101\127\101\126\101\125\101\124\123' | dd of="$DATADIR/$BINARY" bs=1 seek=$CURSOR_PATCH_OFFSET conv=notrunc 2>/dev/null
-  echo "已还原 draw_cursor()：游戏会显示鼠标指针"
+  echo "[port] 已还原 draw_cursor()：游戏会显示鼠标指针"
 elif [ "$cursor_bytes" != "$CURSOR_PATCH_ORIG" ]; then
-  echo "未识别的 $BINARY 版本，跳过鼠标指针补丁（原字节：$cursor_bytes）"
+  echo "[port] 未识别的 $BINARY 版本，跳过鼠标指针补丁（原字节：$cursor_bytes）"
+fi
+
+# 输入状态重同步补丁。
+# 游戏的 Linux 手柄层自己读 /dev/input/event*。内核 evdev 缓冲溢出时会给客户端插入 SYN_DROPPED，
+# 游戏收到后只重读了各轴，但整个二进制里没有任何读取按键状态的 ioctl（EVIOCGKEY），所以溢出期间松开的按键会永远停在「按下」。
+# 这就是运行一段时间后「某个键一直触发、指针和手柄互相抢输入」的来源。
+# 这里把 SYN_DROPPED 分支改成「重读各轴 + 清空按键缓存」，之后再按键会让状态重新对齐。
+#
+# 原指令（32 字节）：
+#   cmp eax,3            ; EV_SYN + SYN_DROPPED?
+#   jne loop_end
+#   mov edi,"Event SYN_DROPPED detected" / call puts
+#   mov rdi,rbx / call resync_axes
+#   jmp loop_end
+# 新指令：
+#   cmp al,3
+#   jne skip                              ; 跳到原有的 jmp loop_end
+#   mov rdi,rbx / call resync_axes        ; 保留原有的各轴重读
+#   mov rdi,[rbx+0x778]                   ; 按键数组
+#   movzx ecx,[rbx+0x32]                  ; 按键数量
+#   xor eax,eax / rep stosb               ; 全部清成「松开」
+#   jmp skip
+# 注意：这段只有 32 字节，原来的 puts("Event SYN_DROPPED detected") 被覆盖掉了，
+# 所以打完补丁后日志里不会再有这一行（各轴重读的 "Joystick : Re-read Axis" 还在）。
+# 地址换算：ET_EXEC 且第一个 LOAD 段把文件偏移 0 映射到 0x400000，所以文件偏移 = 0x30398b0 - 0x400000。
+PAD_RESYNC_OFFSET=$((0x2c398b0))  # 0x30398b0 - 0x400000
+PAD_RESYNC_ORIG=83f8030f8527010000bf50c56e03e8dd733dfd4889dfe855010000e910010000
+PAD_RESYNC_NEW=3c0375e94889dfe864010000488bbb780700000fb64b3231c0f3aaebd0909090
+pad_bytes=$(head -c $((PAD_RESYNC_OFFSET + 32)) "$DATADIR/$BINARY" | tail -c 32 | od -An -tx1 | tr -d ' \n')
+if [ "$pad_bytes" = "$PAD_RESYNC_ORIG" ]; then
+  printf '\074\003\165\351\110\211\337\350\144\001\000\000\110\213\273\170\007\000\000\017\266\113\062\061\300\363\252\353\320\220\220\220' \
+    | dd of="$DATADIR/$BINARY" bs=1 seek=$PAD_RESYNC_OFFSET conv=notrunc 2>/dev/null
+  pad_bytes=$(head -c $((PAD_RESYNC_OFFSET + 32)) "$DATADIR/$BINARY" | tail -c 32 | od -An -tx1 | tr -d ' \n')
+  if [ "$pad_bytes" = "$PAD_RESYNC_NEW" ]; then
+    echo "[port] 已修补 $BINARY：evdev 缓冲溢出（SYN_DROPPED）后重读各轴并清空按键缓存"
+  else
+    pm_message "Failed to patch $BINARY (input resync). Are the game files read-only?"
+  fi
+elif [ "$pad_bytes" = "$PAD_RESYNC_NEW" ]; then
+  echo "[port] 输入重同步补丁已存在，跳过"
+else
+  echo "[port] 未识别的 $BINARY 版本，跳过输入重同步补丁（原字节：$pad_bytes）"
 fi
 
 # 存档重定向到端口的 save/ 目录。
@@ -118,7 +255,7 @@ if [ -f "$MOD_SRC" ]; then
   for save_mod_dir in "$NEW_SAVE" "$NEW_SAVE/default"; do
     mkdir -p "$save_mod_dir/mods" 2>/dev/null || $ESUDO mkdir -p "$save_mod_dir/mods" 2>/dev/null
     if cp -f "$MOD_SRC" "$save_mod_dir/mods/" 2>/dev/null; then
-      echo "已安装指针保护模组到 $save_mod_dir/mods/"
+      echo "[port] 已安装指针保护模组到 $save_mod_dir/mods/"
     fi
     # 游戏的模组默认是「禁用」，启用状态存在 mods/mods_config.json。
     # 这里每次启动都重写一份，保证模组处于启用状态（游戏自己也会改写这个文件）。
@@ -133,18 +270,22 @@ if [ -f "$MOD_SRC" ]; then
   ]
 }
 EOF
-    echo "已写入模组配置 $mods_cfg（启用指针保护）"
+    echo "[port] 已写入模组配置 $mods_cfg（启用指针保护）"
+    # debug_pointer：把模组里的 DEBUG_LOG 打开，日志里就会出现 [pointerguard] 坐标行。
+    if [ -f "$GAMEDIR/debug_pointer" ] && [ -f "$save_mod_dir/mods/left_stick_mouse.meow" ]; then
+      sed -i 's/^DEBUG_LOG = false;$/DEBUG_LOG = true;/' "$save_mod_dir/mods/left_stick_mouse.meow" 2>/dev/null
+    fi
   done
 else
-  echo "未找到 $MOD_SRC，跳过指针保护模组"
+  echo "[port] 未找到 $MOD_SRC，跳过指针保护模组"
 fi
 
 # 输入模式：强制手柄。
 # 这一项对游戏的手柄导航很关键——设成 0（自动）时十字键在菜单里会失效，
-# 所以默认写 always_gamepad = 1。想试自动模式（手柄/鼠标混用）就在端口目录放空 auto_input 文件。
+# 所以默认写 always_gamepad = 1。想试自动模式（手柄/鼠标混用）就在项目目录放空 auto_input 文件。
 if [ -f "$GAMEDIR/auto_input" ]; then
   control_gamepad=0
-  echo "检测到 auto_input，输入模式改为自动"
+  echo "[port] 检测到 auto_input，输入模式改为自动"
 else
   control_gamepad=1
 fi
@@ -157,15 +298,12 @@ always_gamepad = $control_gamepad
 EOF
 done
 
-# 修正 H700 手柄的 SDL 映射：系统给的那份把右摇杆写成 a2/a3，
-# 但这块手柄的右摇杆实际在 a3/a4（a2/a5 是常驻 -32768 的扳机轴）。。
-# 映射错了的话，gptokeyb 转发给虚拟手柄的左摇杆会一直报「推到底」，
-# 游戏里的光标就会自己往角落飘。同一个 GUID 后加入的映射会覆盖前面的，所以直接追加。
+# 修正 H700 手柄的 SDL 映射
 SDL_H700_FIXUP="1900f6a24b480000df14000000010000,H700 Gamepad,a:b1,b:b0,dpdown:b14,guide:b10,dpleft:b15,leftshoulder:b4,leftstick:b11,lefttrigger:b6,dpright:b16,rightshoulder:b5,rightstick:b12,righttrigger:b7,back:b8,start:b9,dpup:b13,x:b3,y:b2,leftx:a0,lefty:a1,rightx:a3,righty:a4,platform:Linux,"
 export SDL_GAMECONTROLLERCONFIG="${sdl_controllerconfig}
 ${SDL_H700_FIXUP}"
-# 记下实际使用的映射，方便对照日志。
-echo "SDL 手柄映射："
+# 这个变量只在当前 shell 里 export，gptokeyb 会继承它；游戏进程那边刻意不传
+echo "[port] SDL 手柄映射（仅 gptokeyb 使用）："
 echo "$SDL_GAMECONTROLLERCONFIG"
 
 weston_dir=/tmp/weston
@@ -210,10 +348,13 @@ for _ in 1 2 3 4 5; do
 done
 
 # 游戏只认这个虚拟手柄（045e:028e），忽略实体手柄，避免实体和虚拟同时输入。
+# 注意：这个 SDL 提示只对 SDL 层有效。游戏的 GameMaker 手柄层是自己扫 /dev/input/event* 的
+# 不认这个变量；它是靠「实体手柄没有映射」来忽略它的，
+# 所以不把 SDL_GAMECONTROLLERCONFIG 传给游戏进程，否则实体手柄会被当成第二个手柄。
 if grep -q "Microsoft X-Box 360 pad" /proc/bus/input/devices; then
   port_env+=(SDL_GAMECONTROLLER_IGNORE_DEVICES_EXCEPT=0x045e/0x028e)
 else
-  echo "未检测到 gptokeyb 的虚拟手柄，保留实体手柄输入"
+  echo "[port] 未检测到 gptokeyb 的虚拟手柄，保留实体手柄输入"
 fi
 
 if command -v swaymsg >/dev/null 2>&1; then

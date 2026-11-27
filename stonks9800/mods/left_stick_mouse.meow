@@ -1,12 +1,24 @@
 -- STONKS-9800 移植用模组：指针保护
 --
--- 背景（实测结论）：
---   * 游戏自己会用左摇杆移动屏幕上的指针，不需要模组帮忙；
---   * 但这套指针逻辑会把光标推到屏幕外面去（输入事件被大量丢弃时更明显），一旦跑出画面就找不回来了。
--- 所以这个模组只是每帧检查系统指针坐标，一旦越出屏幕就拉回边界内。
+-- 背景（实测）：
+--   * 游戏从 X11 读指针位置（mouse_x / window_mouse_get_x），自己从不移动系统指针，
+--     屏幕上看到的指针是游戏里的 draw_cursor() 画的。
+--   * 游戏的画面只占桌面的一部分（窗口 480x270 居中在 640x480 的桌面里），
+--     系统指针可以停在窗口外的黑边上，这时游戏读到的坐标就落在画面外。
+--   * 所以这个模组只做一件事：在「输入采集前」和「绘制结束前」各检查一次指针，
+--     只要它跑出游戏窗口，就按窗口坐标把它拉回窗口内（贴着边）。
+--
+-- 为什么用窗口坐标而不是 display 坐标：
+--   window_mouse_get_x/y 是相对游戏窗口的坐标，指针在窗口外时会变成负数或大于窗口尺寸；
+--   window_mouse_set 用的也是同一套坐标。只按 display 坐标夹的话，指针可以停在窗口外的黑边上。
 --
 -- 如果想要模组自己用左摇杆移动指针（而不是游戏那套），把 MOVE_WITH_STICK 改成 true，
 -- 但此时游戏自己也在动指针，速度会叠加，通常没必要。
+--
+-- 调试输出：在项目目录放一个空的 debug_pointer 文件，启动脚本复制模组时会把下面的
+-- DEBUG_LOG 改成 true，日志里就会出现 [pointerguard] 行；也可以直接改端口目录里的这份模组文件。
+-- [pointerguard] 里 ptr= 是窗口坐标，win/winpos= 窗口尺寸和位置，disp= 桌面尺寸，
+-- lock= 是游戏自己的锁定指针全局（mouse_lock_x/mouse_lock_y），suppress= 是否在屏蔽系统指针。
 --
 -- 语法注意：游戏用的是 Catspeak v4 的「兼容模式」解析器
 
@@ -18,6 +30,7 @@ STICK_SPEED = 8.0;
 STICK_MAX_STEP = 16;
 STICK_INVERT_Y = 1;
 DEBUG_LOG = false;
+DEBUG_EVERY = 30;
 
 dbg_cooldown = 0;
 dbg_last = "";
@@ -41,46 +54,101 @@ find_pad = fun () {
   return found;
 };
 
-mod = {
-  name: "指针保护",
-  description: "防止光标被推到屏幕外面；可选让模组自己用左摇杆移动指针。",
+-- 窗口的可用范围（窗口坐标，左上角是 0,0）。
+window_size = fun () {
+  var w = window_get_width() - 1;
+  var h = window_get_height() - 1;
+  var dw = display_get_width() - 1;
+  var dh = display_get_height() - 1;
+  if (w < 1) {
+    w = dw;
+  }
+  if (h < 1) {
+    h = dh;
+  }
+  -- 窗口不会比桌面还大；万一读到离谱的值就退回桌面尺寸。
+  if (w > dw) {
+    w = dw;
+  }
+  if (h > dh) {
+    h = dh;
+  }
+  var box = [w, h];
+  return box;
+};
 
-  input_capture: fun () {
-    var w = display_get_width() - 1;
-    var h = display_get_height() - 1;
-    var mx = display_mouse_get_x();
-    var my = display_mouse_get_y();
+-- 指针跑出窗口就拉回窗口内，返回是否移动过指针。
+clamp_pointer = fun () {
+  var box = window_size();
+  var w = box[0];
+  var h = box[1];
+  var mx = window_mouse_get_x();
+  var my = window_mouse_get_y();
 
-    var out = false;
+  var out = false;
+  if (mx < 0) {
+    out = true;
+  }
+  if (my < 0) {
+    out = true;
+  }
+  if (mx > w) {
+    out = true;
+  }
+  if (my > h) {
+    out = true;
+  }
+
+  if (out) {
     if (mx < 0) {
-      out = true;
+      mx = 0;
     }
     if (my < 0) {
-      out = true;
+      my = 0;
     }
     if (mx > w) {
-      out = true;
+      mx = w;
     }
     if (my > h) {
-      out = true;
+      my = h;
     }
-    if (out) {
-      if (mx < 0) {
-        mx = 0;
-      }
-      if (my < 0) {
-        my = 0;
-      }
-      if (mx > w) {
-        mx = w;
-      }
-      if (my > h) {
-        my = h;
-      }
-      display_mouse_set(mx, my);
-      cursor_synced = false;
-    }
+    window_mouse_set(mx, my);
+    cursor_x = mx;
+    cursor_y = my;
+    cursor_synced = true;
+  }
+  return out;
+};
 
+debug_dump = fun () {
+  var dump = "ptr=" + string(window_mouse_get_x()) + "," + string(window_mouse_get_y());
+  dump = dump + " win=" + string(window_get_width()) + "x" + string(window_get_height());
+  dump = dump + " winpos=" + string(window_get_x()) + "," + string(window_get_y());
+  dump = dump + " disp=" + string(display_get_width()) + "x" + string(display_get_height());
+  if (variable_global_exists("window_mouse_suppress")) {
+    dump = dump + " suppress=" + string(variable_global_get("window_mouse_suppress"));
+  }
+  if (variable_global_exists("mouse_lock_x")) {
+    dump = dump + " lock=" + string(variable_global_get("mouse_lock_x"))
+         + "," + string(variable_global_get("mouse_lock_y"));
+  }
+  var pad = find_pad();
+  if (pad >= 0) {
+    dump = dump + " pad=" + string(pad);
+    dump = dump + " lx=" + string(gamepad_axis_value(pad, STICK_AXIS_X));
+    dump = dump + " ly=" + string(gamepad_axis_value(pad, STICK_AXIS_Y));
+  }
+  if (dump != dbg_last) {
+    dbg_last = dump;
+    show_debug_message("[pointerguard] " + dump);
+  }
+};
+
+mod = {
+  name: "指针保护",
+  description: "指针跑出游戏窗口时把它拉回窗口内；可选让模组自己用左摇杆移动指针。",
+
+  input_capture: fun () {
     if (MOVE_WITH_STICK) {
       var pad = find_pad();
       if (pad >= 0) {
@@ -114,34 +182,38 @@ mod = {
         }
 
         if (moving) {
+          var box = window_size();
           if (cursor_synced == false) {
-            cursor_x = display_mouse_get_x();
-            cursor_y = display_mouse_get_y();
+            cursor_x = window_mouse_get_x();
+            cursor_y = window_mouse_get_y();
             cursor_synced = true;
           }
           var dx = clamp(ax * STICK_SPEED, -STICK_MAX_STEP, STICK_MAX_STEP);
           var dy = clamp(ay * STICK_SPEED * STICK_INVERT_Y, -STICK_MAX_STEP, STICK_MAX_STEP);
-          cursor_x = clamp(cursor_x + dx, 0, w);
-          cursor_y = clamp(cursor_y + dy, 0, h);
-          display_mouse_set(cursor_x, cursor_y);
+          cursor_x = clamp(cursor_x + dx, 0, box[0]);
+          cursor_y = clamp(cursor_y + dy, 0, box[1]);
+          window_mouse_set(cursor_x, cursor_y);
         } else {
           cursor_synced = false;
         }
       }
     }
 
+    clamp_pointer();
+
     if (DEBUG_LOG) {
       if (dbg_cooldown > 0) {
         dbg_cooldown = dbg_cooldown - 1;
       } else {
-        var dump = "ptr=" + string(display_mouse_get_x()) + "," + string(display_mouse_get_y());
-        if (dump != dbg_last) {
-          dbg_last = dump;
-          show_debug_message("[pointerguard] " + dump);
-        }
-        dbg_cooldown = 30;
+        debug_dump();
+        dbg_cooldown = DEBUG_EVERY;
       }
     }
+  },
+
+  -- 游戏在 Step 里自己还会移动指针，所以绘制前再夹一次，保证这一帧画出来的指针在窗口里。
+  draw_end: fun () {
+    clamp_pointer();
   }
 };
 

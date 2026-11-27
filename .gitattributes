@@ -1,0 +1,7 @@
+# 移植脚本、过滤器和模组都必须保持 LF：CRLF 会让设备上的 bash/awk 直接报语法错误，
+# 表现就是「端口启动不了、也没有日志」。Windows 上 checkout 时不要让 git 转换。
+*.sh    text eol=lf
+*.awk   text eol=lf
+*.meow  text eol=lf
+*.json  text eol=lf
+*.md    text
